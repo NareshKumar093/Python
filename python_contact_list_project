@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+
+import sys
+from typing import Optional
+
+DB_CONFIG = {
+    "host": "localhost",
+    "port": 3307,
+    "user": "root",
+    "password": "",
+    "database": "contacts_db",
+    "charset": "utf8mb4",
+    "autocommit": True
+}
+
+import mysql.connector as connector
+
+def create_database_and_table():
+    try:
+        conn = connector.connect(
+            host=DB_CONFIG["host"],
+            port=DB_CONFIG["port"],
+            user=DB_CONFIG["user"],
+            password=DB_CONFIG["password"],
+            charset=DB_CONFIG["charset"]
+        )
+        cursor = conn.cursor()
+        cursor.execute(f"CREATE DATABASE IF NOT EXISTS `{DB_CONFIG['database']}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+        cursor.execute(f"USE `{DB_CONFIG['database']}`")
+        sql = """
+        CREATE TABLE IF NOT EXISTS contacts (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(100) NOT NULL,
+            phone VARCHAR(30) NOT NULL,
+            email VARCHAR(120) DEFAULT NULL,
+            address TEXT DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        """
+        cursor.execute(sql)
+        print(f"Database '{DB_CONFIG['database']}' and table 'contacts' are ready.\n")
+    except connector.Error as err:
+        print(f"Failed to create database/table: {err}")
+        sys.exit(1)
+    finally:
+        if conn.is_connected():
+            cursor.close()
+            conn.close()
+
+def get_connection():
+    try:
+        return connector.connect(**DB_CONFIG)
+    except connector.Error as err:
+        print(f"Cannot connect to MySQL: {err}")
+        return None
+
+def add_contact(name: str, phone: str, email: Optional[str] = None, address: Optional[str] = None):
+    sql = """INSERT INTO contacts (name, phone, email, address) VALUES (%s, %s, %s, %s)"""
+    conn = get_connection()
+    if not conn:
+        return
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, (name.strip(), phone.strip(), email.strip() if email else None, address.strip() if address else None))
+        conn.commit()
+        print(f"Contact '{name}' added (ID: {cur.lastrowid})")
+    except connector.Error as e:
+        print(f"Error adding contact: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+def update_phone(identifier: str):
+    conn = get_connection()
+    if not conn:
+        return
+    try:
+        cur = conn.cursor()
+        if identifier.isdigit():
+            cur.execute("SELECT name FROM contacts WHERE id = %s", (int(identifier),))
+            if cur.fetchone():
+                new_phone = input("New phone number: ").strip()
+                cur.execute("UPDATE contacts SET phone = %s WHERE id = %s", (new_phone, int(identifier)))
+                conn.commit()
+                print("Phone updated.")
+                return
+
+        cur.execute("SELECT id, name, phone FROM contacts WHERE LOWER(name) LIKE LOWER(%s)", (f"%{identifier}%",))
+        results = cur.fetchall()
+        if not results:
+            print("No contact found.")
+            return
+
+        if len(results) > 1:
+            print("Multiple matches:")
+            for rid, rname, rphone in results:
+                print(f"  {rid}: {rname} – {rphone}")
+            choice = input("Enter ID to update: ")
+            if not choice.isdigit() or int(choice) not in [r[0] for r in results]:
+                print("Invalid ID.")
+                return
+            contact_id = int(choice)
+        else:
+            contact_id = results[0][0]
+
+        new_phone = input("New phone number: ").strip()
+        cur.execute("UPDATE contacts SET phone = %s WHERE id = %s", (new_phone, contact_id))
+        conn.commit()
+        print("Phone number updated successfully.")
+    except connector.Error as e:
+        print(f"Error: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+def delete_contact(identifier: str):
+    conn = get_connection()
+    if not conn:
+        return
+    try:
+        cur = conn.cursor()
+        if identifier.isdigit():
+            cur.execute("DELETE FROM contacts WHERE id = %s", (int(identifier),))
+            if cur.rowcount:
+                conn.commit()
+                print("Contact deleted.")
+            else:
+                print("Contact not found.")
+            return
+
+        cur.execute("SELECT id, name FROM contacts WHERE LOWER(name) LIKE LOWER(%s)", (f"%{identifier}%",))
+        results = cur.fetchall()
+        if not results:
+            print("No contact found.")
+            return
+
+        if len(results) > 1:
+            print("Multiple matches:")
+            for rid, rname in results:
+                print(f"  {rid}: {rname}")
+            choice = input("Enter ID to delete (or 'all'): ").strip().lower()
+            if choice == "all":
+                ids = [r[0] for r in results]
+                placeholders = ",".join(["%s"] * len(ids))
+                cur.execute(f"DELETE FROM contacts WHERE id IN ({placeholders})", ids)
+            elif choice.isdigit() and int(choice) in [r[0] for r in results]:
+                cur.execute("DELETE FROM contacts WHERE id = %s", (int(choice),))
+            else:
+                print("Invalid selection.")
+                return
+        else:
+            cur.execute("DELETE FROM contacts WHERE id = %s", (results[0][0],))
+
+        conn.commit()
+        print(f"{cur.rowcount} contact(s) deleted.")
+    except connector.Error as e:
+        print(f"Error: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+def search_contacts(term: str):
+    conn = get_connection()
+    if not conn:
+        return
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, name, phone, email, created_at 
+            FROM contacts 
+            WHERE LOWER(name) LIKE LOWER(%s)
+            ORDER BY name
+        """, (f"%{term}%",))
+        rows = cur.fetchall()
+        if not rows:
+            print("No contacts found.")
+            return
+
+        print(f"\nFound {len(rows)} contact(s):")
+        print("-" * 100)
+        print(f"{'ID':<4} {'Name':<25} {'Phone':<18} {'Email':<35} {'Created'}")
+        print("-" * 100)
+        for r in rows:
+            email = r[3] or ""
+            print(f"{r[0]:<4} {r[1]:<25} {r[2]:<18} {email:<35} {r[4]}")
+        print("-" * 100)
+    except connector.Error as e:
+        print(f"Error: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+def show_all_contacts():
+    conn = get_connection()
+    if not conn:
+        return
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id, name, phone, email, address, created_at, updated_at FROM contacts ORDER BY name")
+        rows = cur.fetchall()
+        if not rows:
+            print("No contacts yet.")
+            return
+
+        print(f"\nAll contacts ({len(rows)}):")
+        print("-" * 140)
+        print(f"{'ID':<4} {'Name':<25} {'Phone':<18} {'Email':<30} {'Address':<30} {'Created':<20} {'Updated'}")
+        print("-" * 140)
+        for r in rows:
+            addr = (r[4][:27] + '...') if r[4] and len(r[4]) > 30 else (r[4] or "")
+            email = r[3] or ""
+            updated = r[6] or "-"
+            print(f"{r[0]:<4} {r[1]:<25} {r[2]:<18} {email:<30} {addr:<30} {str(r[5]):<20} {updated}")
+        print("-" * 140)
+    except connector.Error as e:
+        print(f"Error: {e}")
+    finally:
+        cur.close()
+        conn.close()
+
+def print_menu():
+    print("\n" + "="*50)
+    print("   CONTACT MANAGEMENT SYSTEM")
+    print("="*50)
+    print("1. Add contact")
+    print("2. Update phone (by name/ID)")
+    print("3. Delete contact (by name/ID)")
+    print("4. Search contacts")
+    print("5. Show all contacts")
+    print("6. Exit")
+    print("="*50)
+
+def main():
+    create_database_and_table()
+
+    while True:
+        print_menu()
+        choice = input("Choose (1-6): ").strip()
+
+        if choice == "1":
+            name = input("\nName: ").strip()
+            if not name:
+                print("Name required!")
+                continue
+            phone = input("Phone: ").strip()
+            if not phone:
+                print("Phone required!")
+                continue
+            email = input("Email (optional): ").strip() or None
+            address = input("Address (optional): ").strip() or None
+            add_contact(name, phone, email, address)
+
+        elif choice == "2":
+            ident = input("\nName or ID to update phone: ").strip()
+            if ident:
+                update_phone(ident)
+
+        elif choice == "3":
+            ident = input("\nName or ID to delete: ").strip()
+            if ident and input("Type YES to confirm: ") == "YES":
+                delete_contact(ident)
+
+        elif choice == "4":
+            term = input("\nSearch name: ").strip()
+            if term:
+                search_contacts(term)
+
+        elif choice == "5":
+            show_all_contacts()
+
+        elif choice == "6":
+            print("Goodbye!")
+            break
+
+        else:
+            print("Invalid option.")
+
+if __name__ == "__main__":
+    try:
+        import mysql.connector
+    except ImportError:
+        print("mysql-connector-python not found.")
+        print("Install with: pip install mysql-connector-python")
+        sys.exit(1)
+    main()
